@@ -98,8 +98,11 @@ class AfriRateViewModel(application: Application) : AndroidViewModel(application
             val baseline = store.loadBundledBaselineRates()
             val initialSnapshot = cached ?: baseline
 
-            val pairKey = pairKey(from.currencyCode, to.currencyCode)
-            val savedRate = lastAgentMap[pairKey] ?: ""
+            val resolved = ConversionEngine.resolveStoredAgentRate(
+                from.currencyCode,
+                to.currencyCode,
+                lastAgentMap
+            )
 
             _uiState.update { state ->
                 recompute(
@@ -110,7 +113,8 @@ class AfriRateViewModel(application: Application) : AndroidViewModel(application
                         themeMode = settings.themeMode,
                         decimals = settings.decimals,
                         savedAgentRates = lastAgentMap,
-                        agentRateText = savedRate,
+                        agentRateText = resolved?.first ?: "",
+                        isAgentRateForward = resolved?.second ?: true,
                         rateSnapshot = initialSnapshot,
                         isUsingOfflineRates = initialSnapshot?.isOfflineBaseline ?: true
                     )
@@ -140,7 +144,7 @@ class AfriRateViewModel(application: Application) : AndroidViewModel(application
 
     fun selectCalculatorMode(mode: CalculatorMode) {
         _uiState.update { state ->
-            recompute(state.copy(calculatorMode = mode))
+            recompute(state.copy(calculatorMode = mode, lastEditedFrom = true))
         }
     }
 
@@ -194,19 +198,9 @@ class AfriRateViewModel(application: Application) : AndroidViewModel(application
     fun onToAmountChange(input: String) {
         val sanitized = sanitizeNumericInput(input)
         _uiState.update { state ->
-            val bankRate = state.bankRate
-            val newFrom = if (state.calculatorMode == CalculatorMode.BANK && bankRate != null && bankRate > BigDecimal.ZERO) {
-                val parsedTo = ConversionEngine.parseAmount(sanitized)
-                if (parsedTo != null) {
-                    ConversionEngine.toEditableString(ConversionEngine.inverseConvert(parsedTo, bankRate), state.decimals)
-                } else ""
-            } else {
-                state.fromAmountText
-            }
             recompute(
                 state.copy(
                     toAmountText = sanitized,
-                    fromAmountText = if (state.calculatorMode == CalculatorMode.BANK) newFrom else state.fromAmountText,
                     lastEditedFrom = false
                 )
             )
@@ -221,28 +215,58 @@ class AfriRateViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { state ->
             val newFrom = state.toCountry
             val newTo = state.fromCountry
-            val newPairKey = pairKey(newFrom.currencyCode, newTo.currencyCode)
-            val savedRate = state.savedAgentRates[newPairKey]
-            val newAgentRateText = savedRate ?: run {
-                // Invert current forward agent rate if present
-                val currentForward = state.effectiveAgentForwardRate
-                if (currentForward != null && currentForward > BigDecimal.ZERO) {
-                    ConversionEngine.invertRate(currentForward)?.let {
-                        ConversionEngine.toEditableString(it, 6)
-                    } ?: ""
-                } else ""
+
+            // Preserve the exact active agent rate across the swap so setting GHS->NGN
+            // works seamlessly on the opposite side (NGN->GHS) without zeroing out or
+            // turning a clean rate like "112" into "0.008929".
+            val (nextMode, nextRateText, nextForward) = when {
+                state.agentInputMode == AgentInputMode.UNIT_RATE &&
+                    ConversionEngine.parseAmount(state.agentRateText)?.let { it > BigDecimal.ZERO } == true -> {
+                    Triple(AgentInputMode.UNIT_RATE, state.agentRateText, !state.isAgentRateForward)
+                }
+                state.agentInputMode == AgentInputMode.QUOTE_CHECK &&
+                    state.effectiveAgentForwardRate != null &&
+                    state.effectiveAgentForwardRate > BigDecimal.ZERO -> {
+                    Triple(
+                        AgentInputMode.UNIT_RATE,
+                        ConversionEngine.toEditableString(state.effectiveAgentForwardRate, 4),
+                        false
+                    )
+                }
+                else -> {
+                    val resolved = ConversionEngine.resolveStoredAgentRate(
+                        newFrom.currencyCode,
+                        newTo.currencyCode,
+                        state.savedAgentRates
+                    )
+                    Triple(
+                        AgentInputMode.UNIT_RATE,
+                        resolved?.first ?: "",
+                        resolved?.second ?: true
+                    )
+                }
             }
 
             viewModelScope.launch {
                 store.saveSelectedPair(newFrom.id, newTo.id)
             }
 
+            val updatedSaved = persistDirectedRateIfValid(
+                savedMap = state.savedAgentRates,
+                fromCode = newFrom.currencyCode,
+                toCode = newTo.currencyCode,
+                rateText = nextRateText,
+                isRateForward = nextForward
+            )
+
             recompute(
                 state.copy(
                     fromCountry = newFrom,
                     toCountry = newTo,
-                    agentRateText = newAgentRateText,
-                    isAgentRateForward = true,
+                    agentInputMode = nextMode,
+                    agentRateText = nextRateText,
+                    isAgentRateForward = nextForward,
+                    savedAgentRates = updatedSaved,
                     quoteReceiveText = "",
                     lastEditedFrom = true
                 )
@@ -259,36 +283,52 @@ class AfriRateViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onCountrySelected(country: CountryCurrency) {
-        val target = _uiState.value.pickerTarget ?: return
+        val current = _uiState.value
+        val target = current.pickerTarget ?: return
+        if ((target == PickerTarget.FROM && country.id == current.toCountry.id) ||
+            (target == PickerTarget.TO && country.id == current.fromCountry.id)
+        ) {
+            _uiState.update { it.copy(pickerTarget = null) }
+            swapCurrencies()
+            return
+        }
         _uiState.update { state ->
             when (target) {
                 PickerTarget.FROM -> {
-                    val newTo = if (country.id == state.toCountry.id) state.fromCountry else state.toCountry
-                    val newPairKey = pairKey(country.currencyCode, newTo.currencyCode)
-                    val savedRate = state.savedAgentRates[newPairKey] ?: ""
+                    val newTo = state.toCountry
+                    val resolved = ConversionEngine.resolveStoredAgentRate(
+                        country.currencyCode,
+                        newTo.currencyCode,
+                        state.savedAgentRates
+                    )
                     viewModelScope.launch { store.saveSelectedPair(country.id, newTo.id) }
                     recompute(
                         state.copy(
                             fromCountry = country,
                             toCountry = newTo,
-                            agentRateText = savedRate,
-                            isAgentRateForward = true,
+                            agentInputMode = AgentInputMode.UNIT_RATE,
+                            agentRateText = resolved?.first ?: "",
+                            isAgentRateForward = resolved?.second ?: true,
                             pickerTarget = null,
                             lastEditedFrom = true
                         )
                     )
                 }
                 PickerTarget.TO -> {
-                    val newFrom = if (country.id == state.fromCountry.id) state.toCountry else state.fromCountry
-                    val newPairKey = pairKey(newFrom.currencyCode, country.currencyCode)
-                    val savedRate = state.savedAgentRates[newPairKey] ?: ""
+                    val newFrom = state.fromCountry
+                    val resolved = ConversionEngine.resolveStoredAgentRate(
+                        newFrom.currencyCode,
+                        country.currencyCode,
+                        state.savedAgentRates
+                    )
                     viewModelScope.launch { store.saveSelectedPair(newFrom.id, country.id) }
                     recompute(
                         state.copy(
                             fromCountry = newFrom,
                             toCountry = country,
-                            agentRateText = savedRate,
-                            isAgentRateForward = true,
+                            agentInputMode = AgentInputMode.UNIT_RATE,
+                            agentRateText = resolved?.first ?: "",
+                            isAgentRateForward = resolved?.second ?: true,
                             pickerTarget = null,
                             lastEditedFrom = true
                         )
@@ -308,14 +348,19 @@ class AfriRateViewModel(application: Application) : AndroidViewModel(application
             val newTo = if (target.id == from.id) {
                 if (from.id == "GH") CountryCurrencyCatalog.defaultTo() else CountryCurrencyCatalog.defaultFrom()
             } else target
-            val savedRate = state.savedAgentRates[pairKey(from.currencyCode, newTo.currencyCode)] ?: ""
+            val resolved = ConversionEngine.resolveStoredAgentRate(
+                from.currencyCode,
+                newTo.currencyCode,
+                state.savedAgentRates
+            )
             viewModelScope.launch { store.saveSelectedPair(from.id, newTo.id) }
             recompute(
                 state.copy(
                     fromCountry = from,
                     toCountry = newTo,
-                    agentRateText = savedRate,
-                    isAgentRateForward = true,
+                    agentInputMode = AgentInputMode.UNIT_RATE,
+                    agentRateText = resolved?.first ?: "",
+                    isAgentRateForward = resolved?.second ?: true,
                     activeTab = ActiveTab.CONVERT,
                     calculatorMode = CalculatorMode.BANK,
                     lastEditedFrom = true
@@ -336,15 +381,13 @@ class AfriRateViewModel(application: Application) : AndroidViewModel(application
         val sanitized = sanitizeNumericInput(input)
         _uiState.update { state ->
             val next = recompute(state.copy(agentRateText = sanitized))
-            val forward = next.effectiveAgentForwardRate
-            val key = pairKey(next.fromCountry.currencyCode, next.toCountry.currencyCode)
-            val updatedMap = if (forward != null && forward > BigDecimal.ZERO) {
-                val str = ConversionEngine.toEditableString(forward, 6)
-                viewModelScope.launch { store.saveLastAgentRate(key, str) }
-                next.savedAgentRates + (key to str)
-            } else {
-                next.savedAgentRates
-            }
+            val updatedMap = persistDirectedRateIfValid(
+                savedMap = next.savedAgentRates,
+                fromCode = next.fromCountry.currencyCode,
+                toCode = next.toCountry.currencyCode,
+                rateText = sanitized,
+                isRateForward = next.isAgentRateForward
+            )
             next.copy(savedAgentRates = updatedMap)
         }
     }
@@ -357,10 +400,19 @@ class AfriRateViewModel(application: Application) : AndroidViewModel(application
                     ConversionEngine.toEditableString(it, 6)
                 } ?: ""
             } else ""
+            val nextForward = !state.isAgentRateForward
+            val updatedMap = persistDirectedRateIfValid(
+                savedMap = state.savedAgentRates,
+                fromCode = state.fromCountry.currencyCode,
+                toCode = state.toCountry.currencyCode,
+                rateText = flippedText,
+                isRateForward = nextForward
+            )
             recompute(
                 state.copy(
-                    isAgentRateForward = !state.isAgentRateForward,
-                    agentRateText = flippedText
+                    isAgentRateForward = nextForward,
+                    agentRateText = flippedText,
+                    savedAgentRates = updatedMap
                 )
             )
         }
@@ -368,7 +420,20 @@ class AfriRateViewModel(application: Application) : AndroidViewModel(application
 
     fun onQuotePayChange(input: String) {
         val sanitized = sanitizeNumericInput(input)
-        _uiState.update { state -> recompute(state.copy(quotePayText = sanitized)) }
+        _uiState.update { state ->
+            val next = recompute(state.copy(quotePayText = sanitized))
+            val forward = next.effectiveAgentForwardRate
+            val updatedMap = if (forward != null && forward > BigDecimal.ZERO) {
+                persistDirectedRateIfValid(
+                    savedMap = next.savedAgentRates,
+                    fromCode = next.fromCountry.currencyCode,
+                    toCode = next.toCountry.currencyCode,
+                    rateText = ConversionEngine.toEditableString(forward, 6),
+                    isRateForward = true
+                )
+            } else next.savedAgentRates
+            next.copy(savedAgentRates = updatedMap)
+        }
     }
 
     fun onQuoteReceiveChange(input: String) {
@@ -376,11 +441,14 @@ class AfriRateViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { state ->
             val next = recompute(state.copy(quoteReceiveText = sanitized))
             val forward = next.effectiveAgentForwardRate
-            val key = pairKey(next.fromCountry.currencyCode, next.toCountry.currencyCode)
             val updatedMap = if (forward != null && forward > BigDecimal.ZERO) {
-                val str = ConversionEngine.toEditableString(forward, 6)
-                viewModelScope.launch { store.saveLastAgentRate(key, str) }
-                next.savedAgentRates + (key to str)
+                persistDirectedRateIfValid(
+                    savedMap = next.savedAgentRates,
+                    fromCode = next.fromCountry.currencyCode,
+                    toCode = next.toCountry.currencyCode,
+                    rateText = ConversionEngine.toEditableString(forward, 6),
+                    isRateForward = true
+                )
             } else next.savedAgentRates
             next.copy(savedAgentRates = updatedMap)
         }
@@ -395,14 +463,18 @@ class AfriRateViewModel(application: Application) : AndroidViewModel(application
                 ConversionEngine.invertRate(bank) ?: bank
             }
             val text = ConversionEngine.toEditableString(rateToShow, 4)
-            val forwardStr = ConversionEngine.toEditableString(bank, 6)
-            val key = pairKey(state.fromCountry.currencyCode, state.toCountry.currencyCode)
-            viewModelScope.launch { store.saveLastAgentRate(key, forwardStr) }
+            val updatedMap = persistDirectedRateIfValid(
+                savedMap = state.savedAgentRates,
+                fromCode = state.fromCountry.currencyCode,
+                toCode = state.toCountry.currencyCode,
+                rateText = text,
+                isRateForward = state.isAgentRateForward
+            )
             recompute(
                 state.copy(
                     agentInputMode = AgentInputMode.UNIT_RATE,
                     agentRateText = text,
-                    savedAgentRates = state.savedAgentRates + (key to forwardStr),
+                    savedAgentRates = updatedMap,
                     toastMessage = "Copied live bank rate — adjust as needed"
                 )
             )
@@ -561,11 +633,6 @@ class AfriRateViewModel(application: Application) : AndroidViewModel(application
             usdRates = usdRates
         )
 
-        val parsedFrom = ConversionEngine.parseAmount(state.fromAmountText)
-        val hasValidAmount = parsedFrom != null && parsedFrom > BigDecimal.ZERO
-        val amountFrom = parsedFrom ?: BigDecimal.ZERO
-        val bankOutput = if (bankRate != null && hasValidAmount) ConversionEngine.convert(amountFrom, bankRate) else null
-
         val effectiveAgentForward = when (state.agentInputMode) {
             AgentInputMode.UNIT_RATE -> {
                 val typed = ConversionEngine.parseAmount(state.agentRateText)
@@ -578,12 +645,49 @@ class AfriRateViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
+        val feeValue = ConversionEngine.parseAmount(state.feeText)
+        val activeFeeType = if (state.showFeeSection) state.feeType else FeeType.NONE
+
+        // Support bi-directional editing in BOTH Bank and Agent modes
+        val computedFromText = if (state.lastEditedFrom) {
+            state.fromAmountText
+        } else {
+            val parsedTo = ConversionEngine.parseAmount(state.toAmountText)
+            if (parsedTo == null || parsedTo <= BigDecimal.ZERO) {
+                ""
+            } else {
+                when (state.calculatorMode) {
+                    CalculatorMode.BANK -> {
+                        if (bankRate != null && bankRate > BigDecimal.ZERO) {
+                            ConversionEngine.toEditableString(
+                                ConversionEngine.inverseConvert(parsedTo, bankRate),
+                                state.decimals
+                            )
+                        } else ""
+                    }
+                    CalculatorMode.AGENT -> {
+                        if (effectiveAgentForward != null && effectiveAgentForward > BigDecimal.ZERO) {
+                            ConversionEngine.inverseAgentConvert(
+                                netTargetTo = parsedTo,
+                                forwardRate = effectiveAgentForward,
+                                feeType = activeFeeType,
+                                feeValue = feeValue
+                            )?.let { ConversionEngine.toEditableString(it, state.decimals) } ?: ""
+                        } else ""
+                    }
+                }
+            }
+        }
+
+        val parsedFrom = ConversionEngine.parseAmount(computedFromText)
+        val hasValidAmount = parsedFrom != null && parsedFrom > BigDecimal.ZERO
+        val amountFrom = parsedFrom ?: BigDecimal.ZERO
+        val bankOutput = if (bankRate != null && hasValidAmount) ConversionEngine.convert(amountFrom, bankRate) else null
+
         val agentGross = if (effectiveAgentForward != null && hasValidAmount) {
             ConversionEngine.convert(amountFrom, effectiveAgentForward)
         } else null
 
-        val feeValue = ConversionEngine.parseAmount(state.feeText)
-        val activeFeeType = if (state.showFeeSection) state.feeType else FeeType.NONE
         val agentNet = if (agentGross != null) {
             ConversionEngine.applyFee(agentGross, activeFeeType, feeValue)
         } else null
@@ -610,6 +714,7 @@ class AfriRateViewModel(application: Application) : AndroidViewModel(application
         }
 
         return state.copy(
+            fromAmountText = computedFromText,
             bankRate = bankRate,
             bankOutputAmount = bankOutput,
             effectiveAgentForwardRate = effectiveAgentForward,
@@ -620,7 +725,22 @@ class AfriRateViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    private fun pairKey(fromCode: String, toCode: String): String = "${fromCode}_$toCode"
+    private fun persistDirectedRateIfValid(
+        savedMap: Map<String, String>,
+        fromCode: String,
+        toCode: String,
+        rateText: String,
+        isRateForward: Boolean
+    ): Map<String, String> {
+        val parsed = ConversionEngine.parseAmount(rateText)
+        if (parsed == null || parsed <= BigDecimal.ZERO) return savedMap
+        val canonicalKey = ConversionEngine.canonicalPairKey(fromCode, toCode)
+        val base = if (isRateForward) fromCode else toCode
+        val quote = if (isRateForward) toCode else fromCode
+        val encoded = ConversionEngine.encodeDirectedRate(base, quote, rateText)
+        viewModelScope.launch { store.saveLastAgentRate(canonicalKey, encoded) }
+        return savedMap + (canonicalKey to encoded)
+    }
 
     private fun sanitizeNumericInput(raw: String): String {
         val filtered = raw.filter { it.isDigit() || it == '.' }

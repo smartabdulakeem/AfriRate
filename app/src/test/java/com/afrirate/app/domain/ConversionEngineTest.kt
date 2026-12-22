@@ -107,4 +107,43 @@ class ConversionEngineTest {
         assertEquals("-3.48%", ConversionEngine.formatPercent(BigDecimal("-3.478")))
         assertEquals("+1.20%", ConversionEngine.formatPercent(BigDecimal("1.2")))
     }
+
+    @Test
+    fun oppositeDirection_agentRateWorksWithoutPrecisionLoss() {
+        // User sets 1 GHS = 112 NGN while on GHS -> NGN
+        val canonical = ConversionEngine.canonicalPairKey("GHS", "NGN")
+        val encoded = ConversionEngine.encodeDirectedRate("GHS", "NGN", "112")
+        val store = mapOf(canonical to encoded)
+
+        // Forward: GHS -> NGN
+        val fwd = ConversionEngine.resolveStoredAgentRate("GHS", "NGN", store)!!
+        assertEquals("112", fwd.first)
+        assertEquals(true, fwd.second)
+        val fwdRate = ConversionEngine.normalizeAgentRate(BigDecimal(fwd.first), fwd.second)!!
+        assertEquals(0, BigDecimal("112000").compareTo(ConversionEngine.convert(BigDecimal("1000"), fwdRate)))
+
+        // Opposite side: NGN -> GHS keeps clean "112" with isRateForward = false
+        val rev = ConversionEngine.resolveStoredAgentRate("NGN", "GHS", store)!!
+        assertEquals("112", rev.first)
+        assertEquals(false, rev.second)
+        val revRate = ConversionEngine.normalizeAgentRate(BigDecimal(rev.first), rev.second)!!
+        val ghsOut = ConversionEngine.convert(BigDecimal("112000"), revRate)
+        assertEquals("1,000.00", ConversionEngine.formatMoney(ghsOut, 2))
+    }
+
+    @Test
+    fun inverseAgentConvert_supportsNoFeeFlatFeeAndPercentFee() {
+        val rate = BigDecimal("112")
+        // No fee: 112,000 NGN -> 1,000 GHS
+        val noFee = ConversionEngine.inverseAgentConvert(BigDecimal("112000"), rate)!!
+        assertEquals(0, BigDecimal("1000").compareTo(noFee))
+
+        // Flat fee of 1,120 NGN: net 110,880 NGN requires 1,000 GHS
+        val flat = ConversionEngine.inverseAgentConvert(BigDecimal("110880"), rate, FeeType.FLAT, BigDecimal("1120"))!!
+        assertEquals(0, BigDecimal("1000").compareTo(flat))
+
+        // 2% fee: net 109,760 NGN requires 1,000 GHS
+        val pct = ConversionEngine.inverseAgentConvert(BigDecimal("109760"), rate, FeeType.PERCENT, BigDecimal("2"))!!
+        assertEquals(0, BigDecimal("1000").compareTo(pct))
+    }
 }

@@ -95,6 +95,87 @@ object ConversionEngine {
     }
 
     /**
+     * Reverse conversion on the Agent tab: given the net payout the user wants in `TO` currency,
+     * calculates the exact `FROM` amount required before optional fees.
+     */
+    fun inverseAgentConvert(
+        netTargetTo: BigDecimal,
+        forwardRate: BigDecimal,
+        feeType: FeeType = FeeType.NONE,
+        feeValue: BigDecimal? = null
+    ): BigDecimal? {
+        if (netTargetTo <= BigDecimal.ZERO || forwardRate <= BigDecimal.ZERO) return null
+        val grossTo = when (feeType) {
+            FeeType.NONE -> netTargetTo
+            FeeType.FLAT -> {
+                val fee = feeValue?.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ZERO
+                netTargetTo.add(fee, MC)
+            }
+            FeeType.PERCENT -> {
+                val pct = feeValue?.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ZERO
+                val keepFactor = BigDecimal.ONE.subtract(pct.divide(BigDecimal(100), MC), MC)
+                if (keepFactor <= BigDecimal.ZERO) return null
+                netTargetTo.divide(keepFactor, MC)
+            }
+        }
+        return grossTo.divide(forwardRate, MC)
+    }
+
+    /**
+     * Canonical pair key independent of direction, e.g. ("NGN","GHS") -> "GHS_NGN".
+     */
+    fun canonicalPairKey(codeA: String, codeB: String): String {
+        return if (codeA <= codeB) "${codeA}_$codeB" else "${codeB}_$codeA"
+    }
+
+    /**
+     * Encodes an agent rate with its human-entered anchor direction: "GHS|NGN|112"
+     * meaning `1 GHS = 112 NGN`.
+     */
+    fun encodeDirectedRate(baseCode: String, quoteCode: String, rateText: String): String {
+        return "$baseCode|$quoteCode|$rateText"
+    }
+
+    /**
+     * Decodes a stored directed rate ("BASE|QUOTE|RATE") or legacy plain numeric string
+     * for the currently selected `(fromCode, toCode)` pair.
+     * Returns Pair(rateText, isRateForward) so the exact clean human rate is preserved
+     * whether converting forward or on the opposite side.
+     */
+    fun resolveStoredAgentRate(
+        fromCode: String,
+        toCode: String,
+        savedMap: Map<String, String>
+    ): Pair<String, Boolean>? {
+        val canonical = canonicalPairKey(fromCode, toCode)
+        val raw = savedMap[canonical]
+            ?: savedMap["${fromCode}_$toCode"]
+            ?: savedMap["${toCode}_$fromCode"]
+            ?: return null
+
+        val parts = raw.split("|")
+        if (parts.size == 3) {
+            val base = parts[0]
+            val quote = parts[1]
+            val rate = parts[2]
+            if (parseAmount(rate) == null) return null
+            return when {
+                base == fromCode && quote == toCode -> rate to true
+                base == toCode && quote == fromCode -> rate to false
+                else -> null
+            }
+        }
+
+        // Backward compatibility with v1.0.0–1.0.2 plain numeric entries
+        if (parseAmount(raw) == null) return null
+        return when {
+            savedMap.containsKey("${fromCode}_$toCode") -> raw to true
+            savedMap.containsKey("${toCode}_$fromCode") -> raw to false
+            else -> null
+        }
+    }
+
+    /**
      * Applies an optional fee/charge deducted from the output amount (in TO currency)
      * or percentage fee before returning the net amount received.
      */

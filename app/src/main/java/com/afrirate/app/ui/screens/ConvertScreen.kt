@@ -240,7 +240,7 @@ fun ConvertScreen(
                 }
 
                 val toFormattedPreview = when {
-                    isAgentMode && state.agentNetOutput != null ->
+                    isAgentMode && state.agentNetOutput != null && state.lastEditedFrom ->
                         ConversionEngine.formatMoney(state.agentNetOutput, state.decimals)
                     !isAgentMode && state.bankOutputAmount != null && state.lastEditedFrom ->
                         ConversionEngine.formatMoney(state.bankOutputAmount, state.decimals)
@@ -251,7 +251,7 @@ fun ConvertScreen(
                     label = toLabel,
                     country = state.toCountry,
                     amountText = state.toAmountText,
-                    readOnly = isAgentMode,
+                    readOnly = isAgentMode && state.effectiveAgentForwardRate == null,
                     accentBorder = false,
                     highlightValue = true,
                     onPickCountry = { viewModel.openPicker(PickerTarget.TO) },
