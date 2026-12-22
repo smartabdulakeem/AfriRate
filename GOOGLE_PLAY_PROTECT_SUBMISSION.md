@@ -7,11 +7,11 @@ https://support.google.com/googleplay/android-developer/contact/protectappeals
 - **Developer / Studio Name:** SmartStudio Apps
 - **Application Name:** AfriRate
 - **Package Name:** `com.afrirate.app`
-- **Version:** `1.0.0` (`versionCode = 1`)
+- **Version:** `1.0.1` (`versionCode = 2`)
 - **Min / Target SDK:** API 26 (Android 8.0+) / API 35
 - **APK File Size:** 1.43 MB (`1,501,062` bytes)
 - **APK Signature Schemes:** v2 + v3 (RSA 2048-bit, PKCS12 keystore)
-- **APK SHA-256 Hash:** `E598E1410A86DA9B1FAAE467A314730DE02922EBBFB8BCB8C7C265B3C9F498C0`
+- **APK SHA-256 Hash:** `30045B8931E516D4DC8CDDFC1D81A62A1E32E76515AF55353A9CFA89A96CB55B`
 - **Signing Certificate SHA-256:** `3782a57d9b105f6bdfb0af3f0efd77bd009b00308970b584e9de299ee7247eb2`
 
 ## Permissions Requested

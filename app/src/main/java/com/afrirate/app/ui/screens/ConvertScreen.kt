@@ -7,9 +7,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -65,13 +69,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,6 +90,9 @@ import com.afrirate.app.domain.ConversionEngine
 import com.afrirate.app.domain.FeeType
 import com.afrirate.app.ui.components.FlagBadge
 import com.afrirate.app.ui.components.SpreadComparisonCard
+import com.afrirate.app.ui.components.ThousandsSeparatorTransformation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.afrirate.app.ui.theme.LocalSemanticColors
 import com.afrirate.app.ui.theme.ThemeMode
 import com.afrirate.app.ui.viewmodel.AfriRateUiState
@@ -434,6 +445,8 @@ private fun CurrencyCard(
     } else {
         MaterialTheme.colorScheme.outlineVariant
     }
+    val thousandsTransform = remember { ThousandsSeparatorTransformation() }
+    val focusManager = LocalFocusManager.current
 
     Card(
         shape = RoundedCornerShape(20.dp),
@@ -538,17 +551,22 @@ private fun CurrencyCard(
                             modifier = Modifier.weight(1f)
                         )
                     } else {
-                        // Show formatted value when editing the opposite box, or editable input directly
+                        // Show formatted value with live thousands commas while typing
                         BasicTextField(
                             value = amountText,
                             onValueChange = onAmountChange,
                             singleLine = true,
+                            visualTransformation = thousandsTransform,
                             textStyle = MaterialTheme.typography.displaySmall.copy(
                                 fontSize = 28.sp,
                                 color = if (highlightValue) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             ),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                             decorationBox = { inner ->
                                 Box(modifier = Modifier.fillMaxWidth()) {
                                     if (amountText.isEmpty()) {
@@ -571,12 +589,17 @@ private fun CurrencyCard(
                         value = amountText,
                         onValueChange = onAmountChange,
                         singleLine = true,
+                        visualTransformation = thousandsTransform,
                         textStyle = MaterialTheme.typography.displaySmall.copy(
                             fontSize = 28.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                         decorationBox = { inner ->
                             Box(modifier = Modifier.fillMaxWidth()) {
                                 if (amountText.isEmpty()) {
@@ -758,17 +781,26 @@ private fun BankModeDetails(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AgentModeDetails(
     state: AfriRateUiState,
     viewModel: AfriRateViewModel,
     onOpenSavePreset: () -> Unit
 ) {
+    val thousandsTransform = remember { ThousandsSeparatorTransformation() }
+    val focusManager = LocalFocusManager.current
+    val coroutineScope = rememberCoroutineScope()
+    val cardBringIntoView = remember { BringIntoViewRequester() }
+    val feeBringIntoView = remember { BringIntoViewRequester() }
+
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .bringIntoViewRequester(cardBringIntoView)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -857,10 +889,24 @@ private fun AgentModeDetails(
                             Text(hint)
                         },
                         singleLine = true,
+                        visualTransformation = thousandsTransform,
                         suffix = { Text(quoteCode, fontWeight = FontWeight.Bold) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .onFocusEvent { focusState ->
+                                if (focusState.isFocused) {
+                                    coroutineScope.launch {
+                                        delay(220)
+                                        cardBringIntoView.bringIntoView()
+                                    }
+                                }
+                            }
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     IconButton(
@@ -895,18 +941,45 @@ private fun AgentModeDetails(
                         onValueChange = viewModel::onQuotePayChange,
                         label = { Text("I pay (${state.fromCountry.currencyCode})") },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        visualTransformation = thousandsTransform,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Next
+                        ),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .onFocusEvent { focusState ->
+                                if (focusState.isFocused) {
+                                    coroutineScope.launch {
+                                        delay(220)
+                                        cardBringIntoView.bringIntoView()
+                                    }
+                                }
+                            }
                     )
                     OutlinedTextField(
                         value = state.quoteReceiveText,
                         onValueChange = viewModel::onQuoteReceiveChange,
                         label = { Text("They give (${state.toCountry.currencyCode})") },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        visualTransformation = thousandsTransform,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .onFocusEvent { focusState ->
+                                if (focusState.isFocused) {
+                                    coroutineScope.launch {
+                                        delay(220)
+                                        cardBringIntoView.bringIntoView()
+                                    }
+                                }
+                            }
                     )
                 }
                 if (state.effectiveAgentForwardRate != null) {
@@ -967,12 +1040,27 @@ private fun AgentModeDetails(
                         onValueChange = viewModel::onFeeChange,
                         placeholder = { Text(if (state.feeType == FeeType.PERCENT) "e.g. 1.5" else "e.g. 500") },
                         singleLine = true,
+                        visualTransformation = thousandsTransform,
                         suffix = {
                             Text(if (state.feeType == FeeType.PERCENT) "%" else state.toCountry.currencyCode)
                         },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewRequester(feeBringIntoView)
+                            .onFocusEvent { focusState ->
+                                if (focusState.isFocused) {
+                                    coroutineScope.launch {
+                                        delay(220)
+                                        feeBringIntoView.bringIntoView()
+                                    }
+                                }
+                            }
                     )
                 }
             }
