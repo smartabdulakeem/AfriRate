@@ -264,7 +264,7 @@ fun SavedScreen(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 Text(
-                    text = "AfriRate v1.0.1",
+                    text = "AfriRate v1.0.2",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
